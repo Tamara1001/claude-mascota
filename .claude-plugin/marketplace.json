@@ -1,0 +1,11 @@
+{
+  "name": "claude-mascota",
+  "owner": { "name": "Tamara1001" },
+  "plugins": [
+    {
+      "name": "mascota",
+      "source": "./",
+      "description": "A pixel mascot for Claude: band above the prompt and a side panel with usage, activity and files."
+    }
+  ]
+}

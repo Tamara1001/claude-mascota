@@ -2,7 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { bandsFile, parseOrder, stackBands } from './bands'
+import { alEmpezarTurno, alIniciar, alMensaje, alTerminarTurno, computadora, encender, hangCompanero, llegaCarta, seVe } from './companero/companero'
+import { svgDe } from './companero/actuaciones'
+import { wornNow } from './companero/closet'
+import { openWardrobe } from './companero/window'
 import { PALS } from './palettes'
+import { conFondo, deClawd, fondo, piso } from './escena'
+import { dibujarPanel, medidas } from './panel'
+import type { Tema, Uso } from './panel'
 
 const PANE = 'mascota'
 const PANE_BG = '#0C1020' // fondo del panel lateral (tema por defecto: neón)
@@ -21,6 +28,10 @@ const toolCounts = atom({ plugin: 'mascota', key: 'toolCounts' } as const, {} as
 })
 const sceneMode = atom({ plugin: 'mascota', key: 'sceneMode' } as const, 'auto', { shape: 'm-3' })
 const theme = atom({ plugin: 'mascota', key: 'theme' } as const, 'neon', { shape: 'm-3' })
+// Si Clawd se ve sobre el cuadro de mensaje (lo maneja companero/).
+const companero = atom({ plugin: 'mascota', key: 'companero' } as const, true)
+// Con qué animaciones se dibuja la mascota: las del generador (el Clawd del chat) o los SVG de assets/.
+const estilo = atom({ plugin: 'mascota', key: 'estilo' } as const, 'nuevo')
 const paused = atom({ plugin: 'mascota', key: 'paused' } as const, false, { shape: 'm-2' })
 const recent = atom({ plugin: 'mascota', key: 'recent' } as const, [] as string[], { shape: 'm-3' })
 const collapsed = atom({ plugin: 'mascota', key: 'collapsed' } as const, {} as Record<string, boolean>, {
@@ -31,9 +42,6 @@ const collapsed = atom({ plugin: 'mascota', key: 'collapsed' } as const, {} as R
 
 const cache: Record<string, string> = {}
 
-const rect = (x: number, y: number, w: number, h: number, fill: string, extra = '') =>
-  `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" ${extra}/>`
-
 const SCENES = [
   { value: 'auto', label: 'Según la hora' },
   { value: 'synthwave', label: 'Synthwave' },
@@ -42,132 +50,7 @@ const SCENES = [
   { value: 'none', label: 'Sin fondo' },
 ]
 
-type ScenePal = { sky: string; bld: string; floor: string; orb: string; star: string; lamp: string }
-const SCENE_PAL: Record<string, Record<'night' | 'dusk' | 'day', ScenePal>> = {
-  neon: {
-    night: { sky: '#0B1024', bld: '#1B2242', floor: '#0A0E1C', orb: '#DDE6FA', star: '#A9C4F0', lamp: '#FF5FA2' },
-    dusk: { sky: '#34203F', bld: '#232B4E', floor: '#161B34', orb: '#FF9AB8', star: '#A9C4F0', lamp: '#4FE3FF' },
-    day: { sky: '#7F93C4', bld: '#3A4570', floor: '#252A42', orb: '#F3E3B0', star: '#FFFFFF', lamp: '#F3C56B' },
-  },
-  violeta: {
-    night: { sky: '#22103A', bld: '#2F1650', floor: '#150826', orb: '#D9D2EA', star: '#FFE6A8', lamp: '#F4C66E' },
-    dusk: { sky: '#8B4F8E', bld: '#44236A', floor: '#55302F', orb: '#FFA65C', star: '#FFE6A8', lamp: '#F4C66E' },
-    day: { sky: '#A9D6EE', bld: '#7B6FAE', floor: '#6E5A52', orb: '#F6D77A', star: '#FFFFFF', lamp: '#F4C66E' },
-  },
-  bosque: {
-    night: { sky: '#0F2A28', bld: '#173C36', floor: '#0A1815', orb: '#DDE8D0', star: '#E6E3A8', lamp: '#E6C86E' },
-    dusk: { sky: '#7B8F6E', bld: '#2F5247', floor: '#3A3A2A', orb: '#F2B866', star: '#E6E3A8', lamp: '#E6C86E' },
-    day: { sky: '#A6D9E3', bld: '#4F8A6E', floor: '#5E5A3E', orb: '#F4D675', star: '#FFFFFF', lamp: '#E6C86E' },
-  },
-  cálido: {
-    night: { sky: '#2B1614', bld: '#4A2622', floor: '#1B0F0D', orb: '#EBDDC4', star: '#F4D9A0', lamp: '#F0B85C' },
-    dusk: { sky: '#C27048', bld: '#6B3328', floor: '#3E2218', orb: '#FFD08A', star: '#F4D9A0', lamp: '#F0B85C' },
-    day: { sky: '#A4D3EC', bld: '#B4694F', floor: '#7A5240', orb: '#F6D77A', star: '#FFFFFF', lamp: '#F0B85C' },
-  },
-}
-
-// Coordenadas del viewBox de los sprites: -20 -40 240 220.
-const cityScene = (mode: 'night' | 'dusk' | 'day', th: string) => {
-  const pal = (SCENE_PAL[th] ?? SCENE_PAL.neon!)[mode]
-  const isNight = mode === 'night'
-  const isDusk = mode === 'dusk'
-  const sky = pal.sky
-  const stars = isNight
-    ? [[-5, -30], [40, -25], [95, -35], [150, -28], [200, -10], [10, 10], [180, 20], [120, -15]]
-        .map(
-          ([sx, sy], i) =>
-            `<rect x="${sx}" y="${sy}" width="4" height="4" fill="${pal.star}"><animate attributeName="opacity" values="1;0.2;1" dur="${2 + i * 0.4}s" repeatCount="indefinite"/></rect>`,
-        )
-        .join('')
-    : ''
-  const orb = `<circle cx="185" cy="-12" r="${isNight ? 13 : 15}" fill="${pal.orb}"/>`
-  const bld = pal.bld
-  const city = [
-    [-20, 70, 30, 60],
-    [12, 55, 26, 75],
-    [42, 85, 22, 45],
-    [150, 70, 28, 60],
-    [182, 50, 34, 80],
-    [218, 78, 22, 52],
-  ]
-    .map(([cx, cy, cw, ch]) => rect(cx, cy, cw, ch, bld))
-    .join('')
-  const lights = isNight
-    ? [[18, 70], [18, 90], [190, 62], [198, 82], [158, 85]]
-        .map(([lx, ly]) => rect(lx, ly, 4, 4, pal.lamp, 'opacity="0.85"'))
-        .join('')
-    : ''
-  const floor = rect(-20, 138, 240, 42, pal.floor)
-  return rect(-20, -40, 240, 220, sky) + stars + orb + city + lights + floor
-}
-
-const synthwaveScene = () => {
-  const stripes = [88, 98, 106, 112]
-    .map((y, i) => rect(55, y, 90, 2 + i, '#2A0F4F'))
-    .join('')
-  const bld = [
-    [-20, 60, 26, 80, 0.9],
-    [8, 40, 22, 100, 0.9],
-    [34, 78, 20, 62, 0.9],
-    [152, 66, 24, 74, 0.9],
-    [180, 38, 26, 102, 0.9],
-    [210, 72, 24, 68, 0.9],
-  ]
-    .map(([x, y, w, h]) => rect(x, y, w, h, '#1B0B3A'))
-    .join('')
-  const wins = [
-    [-14, 72], [-14, 92], [-6, 112], [14, 52], [26, 70], [14, 92], [26, 112], [40, 92], [158, 82], [168, 104],
-    [188, 50], [200, 70], [190, 94], [204, 116], [216, 88], [226, 110],
-  ]
-    .map(([wx, wy], i) =>
-      rectA(wx, wy, 4, 4, i % 3 === 0 ? '#5EEAD4' : '#F472B6', `<animate attributeName="opacity" values="1;0.3;1" dur="${3 + (i % 5)}s" repeatCount="indefinite"/>`),
-    )
-    .join('')
-  const grid = [0, 1, 2, 3, 4, 5, 6, 7, 8]
-    .map(i => `<line x1="${100 + (i - 4) * 6}" y1="140" x2="${100 + (i - 4) * 38}" y2="180" stroke="#E879F9" stroke-width="0.8" opacity="0.6"/>`)
-    .join('')
-  const hlines = [143, 148, 155, 165, 178]
-    .map(y => `<line x1="-20" y1="${y}" x2="220" y2="${y}" stroke="#E879F9" stroke-width="0.8" opacity="0.6"/>`)
-    .join('')
-  return (
-    `<defs><linearGradient id="sw-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14062F"/><stop offset="0.65" stop-color="#5B1A78"/><stop offset="1" stop-color="#C0268F"/></linearGradient>` +
-    `<linearGradient id="sw-sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD84D"/><stop offset="1" stop-color="#F43F8E"/></linearGradient></defs>` +
-    rect(-20, -40, 240, 220, 'url(#sw-sky)') +
-    [[-8, -28], [30, -34], [74, -20], [130, -32], [172, -22], [206, -34], [14, -2], [196, 8]]
-      .map(([sx, sy], i) =>
-        rectA(sx, sy, 3, 3, '#FFF8C4', `<animate attributeName="opacity" values="1;0.2;1" dur="${2 + i * 0.5}s" repeatCount="indefinite"/>`),
-      )
-      .join('') +
-    `<circle cx="100" cy="92" r="46" fill="url(#sw-sun)"/>` +
-    stripes +
-    bld +
-    wins +
-    rect(-20, 140, 240, 40, '#12052B') +
-    hlines +
-    grid
-  )
-}
-
-const rectA = (x: number, y: number, w: number, h: number, fill: string, inner: string) =>
-  `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}">${inner}</rect>`
-
-const sceneFor = (mode: string, h: number, th: string): string => {
-  if (mode === 'none') return ''
-  if (mode === 'synthwave') return synthwaveScene()
-  if (mode === 'night') return cityScene('night', th)
-  if (mode === 'day') return cityScene('day', th)
-  const isNight = h >= 20 || h < 7
-  const isDusk = (h >= 18 && h < 20) || (h >= 7 && h < 9)
-  return cityScene(isNight ? 'night' : isDusk ? 'dusk' : 'day', th)
-}
-
-const sprite = async (
-  $: EngineInterface,
-  name: string,
-  mode: string,
-  h: number,
-  withScene: boolean,
-): Promise<string> => {
+const sprite = async ($: EngineInterface, name: string): Promise<string> => {
   let svg = cache[name]
   if (svg === undefined) {
     try {
@@ -177,20 +60,7 @@ const sprite = async (
     }
     cache[name] = svg
   }
-  if (!withScene) return svg
-  const end = svg.indexOf('>', svg.indexOf('<svg')) + 1
-  const close = svg.lastIndexOf('</svg>')
-  // El sprite se escala a CARD_W: el radio se pasa a unidades del viewBox para que coincida con las tarjetas.
-  const k = 240 / CARD_W
-  const rx = (RADIUS * k).toFixed(1)
-  return (
-    svg.slice(0, end) +
-    `<defs><clipPath id="hero-clip"><rect x="-20" y="-40" width="240" height="220" rx="${rx}"/></clipPath></defs><g clip-path="url(#hero-clip)">` +
-    sceneFor(mode, h, T.name) +
-    svg.slice(end, close) +
-    `</g><rect x="${-20 + k / 2}" y="${-40 + k / 2}" width="${240 - k}" height="${220 - k}" rx="${rx}" fill="none" stroke="${T.edge}" stroke-width="${k.toFixed(2)}"/>` +
-    svg.slice(close)
-  )
+  return svg
 }
 
 // Días con actividad (persisten entre sesiones) y racha actual.
@@ -256,6 +126,20 @@ const LABELS: Record<string, string> = {
   'gag-deploy': 'Subiendo a producción',
   'gag-context': 'Ventana de contexto: llena',
   'gag-nap': 'Siesta rápida',
+  'gag-fishing': 'Pescando un bug',
+  'gag-duck': 'Explicándole el código al patito',
+  'gag-paint': 'Pintando su autorretrato',
+  'gag-arcade': 'Un fichín y sigo',
+  'gag-magic': 'Nada por aquí, nada por allá',
+  'gag-weights': 'Entrenando modelos pesados',
+  'gag-balloon': 'Inflando el alcance',
+  'gag-juggle': 'Malabares con las tareas',
+  'gag-rain': 'Bajando cosas de la nube',
+  'gag-cat': 'Mimos al gato',
+  'gag-pizza': 'Pausa para la pizza',
+  'gag-telescope': 'Buscando otra constelación',
+  'gag-guitar': 'Tocando de oído',
+  'gag-photo': 'Foto para el recuerdo',
 }
 
 const GAGS = [
@@ -268,6 +152,20 @@ const GAGS = [
   'gag-deploy',
   'gag-context',
   'gag-nap',
+  'gag-fishing',
+  'gag-duck',
+  'gag-paint',
+  'gag-arcade',
+  'gag-magic',
+  'gag-weights',
+  'gag-balloon',
+  'gag-juggle',
+  'gag-rain',
+  'gag-cat',
+  'gag-pizza',
+  'gag-telescope',
+  'gag-guitar',
+  'gag-photo',
 ]
 
 const IDLE = [
@@ -403,23 +301,9 @@ const readBranch = async ($: EngineInterface): Promise<{ dir: string; branch: st
   }
 }
 
-// ---------- datos de uso (los publica token-weather) y tarjetas SVG ----------
+// ---------- datos de uso (los publica token-weather) y temas ----------
 
-const FORECAST = [
-  { upTo: 25, icon: '☀', word: 'Despejado', color: '#F9E2AF' },
-  { upTo: 50, icon: '☁', word: 'Nublado', color: '#89DCEB' },
-  { upTo: 75, icon: '☂', word: 'Chubascos', color: '#89B4FA' },
-  { upTo: 90, icon: '☇', word: 'Tormenta', color: '#CBA6F7' },
-  { upTo: Infinity, icon: '↯', word: 'Compactar pronto', color: '#F38BA8' },
-]
-const forecast = (pct: number) => FORECAST.find(f => pct < f.upTo) ?? FORECAST[4]!
-
-type Usage = {
-  ctx: { percent: number; tokens: number; window: number } | null
-  limits: Limit[]
-  cacheLeftMs: number | null
-  cacheTtlMs: number
-}
+type Usage = Uso
 
 const readUsage = async ($: EngineInterface): Promise<Usage> => {
   let readings: unknown
@@ -462,41 +346,23 @@ const readUsage = async ($: EngineInterface): Promise<Usage> => {
   }
 }
 
-const fmtTok = (n: number) =>
-  n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
-const fmtClock = (ms: number) => {
-  const s = Math.max(0, Math.ceil(ms / 1000))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-const tone = (p: number): [string, string] =>
-  p >= 80 ? ['#D8645A', '#E0894F'] : p >= 50 ? ['#E3B567', '#D9965B'] : [T.bar1, T.bar2]
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-// Misma familia que la interfaz de Claude Desktop (sans del sistema) en títulos y datos.
-const FONT = 'font-family="Segoe UI, system-ui, -apple-system, sans-serif"'
-const RADIUS = 12 // radio común de tarjetas y escena, en px
-type Theme = {
-  name: string
-  bg: string // fondo del panel (surface-0 del tema de la app)
-  card: string // tarjeta (surface-2)
-  edge: string // borde y separadores
-  title: string
-  num: string // cifras destacadas
-  bar1: string
-  bar2: string
-  text: string // texto principal (text-primary)
-  sub: string // texto secundario (text-secondary)
-  muted: string // pistas y etiquetas (text-muted)
-  accent: string // acento del tema de la app
-}
 // Los textos y el acento del panel salen de palettes.ts.
 const pal = (name: string) => PALS[name] ?? PALS.neon!
-const mk = (name: string, t: Omit<Theme, 'name' | 'text' | 'sub' | 'muted' | 'accent'>): Theme => ({
+type Theme = Tema
+const mk = (
+  name: string,
+  t: Omit<Theme, 'name' | 'text' | 'sub' | 'muted' | 'accent' | 'danger' | 'warning' | 'success' | 'pro'>,
+): Theme => ({
   name,
   ...t,
   text: pal(name).t1,
   sub: pal(name).t2,
   muted: pal(name).t3,
   accent: pal(name).accent,
+  danger: pal(name).danger,
+  warning: pal(name).warning,
+  success: pal(name).success,
+  pro: pal(name).pro,
 })
 const THEMES: Record<string, Theme> = {
   neon: mk('neon', { bg: '#0C1020', card: '#151B36', edge: '#2B355A', title: '#E3E8F6', num: '#F3C56B', bar1: '#4FE3FF', bar2: '#FF5FA2' }),
@@ -504,214 +370,16 @@ const THEMES: Record<string, Theme> = {
   bosque: mk('bosque', { bg: '#0C1613', card: '#14231E', edge: '#2B433A', title: '#CFE0C3', num: '#D9C27E', bar1: '#7FA58A', bar2: '#B9B07A' }),
   cálido: mk('cálido', { bg: '#1B1210', card: '#2A1C18', edge: '#4A3128', title: '#F0DDC0', num: '#E3B567', bar1: '#B98560', bar2: '#D9A25E' }),
 }
+const ESTILOS = [
+  { value: 'nuevo', label: 'Igual al del chat' },
+  { value: 'clasico', label: 'Clásico' },
+]
 const THEME_OPTIONS = [
   { value: 'neon', label: 'Neón (ciudad bajo la lluvia)' },
   { value: 'violeta', label: 'Violeta' },
   { value: 'bosque', label: 'Bosque' },
   { value: 'cálido', label: 'Cálido' },
 ]
-let T = THEMES.neon!
-let CARD_W = 250 // ancho de las tarjetas SVG: se ajusta al ancho del panel en cada dibujo
-const cardOpen = (h: number) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${CARD_W} ${h}" width="${CARD_W}" height="${h}">` +
-  `<rect x="0.5" y="0.5" width="${CARD_W - 1}" height="${h - 1}" rx="${RADIUS}" fill="${T.card}" stroke="${T.edge}"/>` +
-  `<style>.r:hover .hv{fill-opacity:0.55}.b:hover rect{opacity:1;stroke:${T.text};stroke-width:1}</style>`
-
-// Etiqueta corta y en minúscula para una herramienta: "mcp__obrero__generar" -> "generar".
-const toolName = (t: string): string => {
-  const m = /^mcp__(.+?)__(.+)$/.exec(t)
-  return m ? m[2]! : t
-}
-
-// Contexto y límites como anillos, pronóstico + tokens, y cuenta regresiva del caché.
-const usageCard = (u: Usage): string => {
-  const rings: { name: string; pct: number }[] = []
-  if (u.ctx) rings.push({ name: 'CONTEXTO', pct: u.ctx.percent })
-  for (const l of u.limits) rings.push({ name: `LÍMITE ${l.label.toUpperCase()}`, pct: l.percent })
-  const hasCache = u.cacheLeftMs !== null
-  const hasRings = rings.length > 0
-  const ringsH = hasRings ? 104 : 8
-  const H = ringsH + (u.ctx ? 30 : 0) + (hasCache ? 44 : 0) + 8
-  const R = 22
-  const C = 2 * Math.PI * R
-  let g = cardOpen(H)
-  const n = Math.max(1, rings.length)
-  rings.forEach((r, i) => {
-    const cx = (CARD_W / n) * (i + 0.5)
-    const p = Math.max(0, Math.min(100, Math.round(r.pct)))
-    const [c1, c2] = tone(p)
-    g +=
-      `<defs><linearGradient id="r${i}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>` +
-      `<circle cx="${cx}" cy="46" r="${R}" fill="none" stroke="${T.bg}" stroke-width="6"/>` +
-      `<circle cx="${cx}" cy="46" r="${R}" fill="none" stroke="url(#r${i})" stroke-width="6" stroke-linecap="round" stroke-dasharray="${(C * p) / 100} ${C}" transform="rotate(-90 ${cx} 46)"/>` +
-      `<text x="${cx}" y="51" text-anchor="middle" font-size="14" font-weight="700" fill="${T.text}" ${FONT}>${p}%</text>` +
-      `<text x="${cx}" y="88" text-anchor="middle" font-size="10" font-weight="600" letter-spacing="0.6" fill="${T.muted}" ${FONT}>${esc(short(r.name, Math.floor(CARD_W / n / 7)))}</text>`
-  })
-  let y = ringsH
-  if (u.ctx) {
-    // Separador fino entre los anillos y las filas de datos.
-    if (hasRings) g += `<line x1="12" y1="${y}" x2="${CARD_W - 12}" y2="${y}" stroke="${T.edge}"/>`
-    const f = forecast(u.ctx.percent)
-    g +=
-      `<text x="12" y="${y + 21}" font-size="13" font-weight="600" fill="${f.color}" ${FONT}>${f.icon} ${f.word}</text>` +
-      `<text x="${CARD_W - 12}" y="${y + 21}" text-anchor="end" font-size="12.5" fill="${T.sub}" ${FONT}>${fmtTok(u.ctx.tokens)} de ${fmtTok(u.ctx.window)} tokens</text>`
-    y += 30
-  }
-  if (hasCache) {
-    const left = u.cacheLeftMs as number
-    const cold = left <= 0
-    const col = cold ? '#D8645A' : left < 60000 ? '#E3B567' : T.bar1
-    const frac = cold ? 0 : Math.max(0.02, Math.min(1, left / u.cacheTtlMs))
-    g +=
-      `<text x="12" y="${y + 18}" font-size="12.5" fill="${T.sub}" ${FONT}>Caché del prompt</text>` +
-      `<text x="${CARD_W - 12}" y="${y + 18}" text-anchor="end" font-size="13" font-weight="700" fill="${col}" ${FONT}>${cold ? 'vencida' : `vence en ${fmtClock(left)}`}</text>` +
-      `<rect x="12" y="${y + 27}" width="${CARD_W - 24}" height="6" rx="3" fill="${T.bg}"/>` +
-      `<rect x="12" y="${y + 27}" width="${(CARD_W - 24) * frac}" height="6" rx="3" fill="${col}"/>`
-  }
-  return g + '</svg>'
-}
-
-const CAT: Record<string, { color: string; name: string }> = {
-  t: { color: '#A58FC4', name: 'tus mensajes' },
-  e: { color: '#C98AA8', name: 'ediciones' },
-  r: { color: '#8DB48A', name: 'comandos' },
-  s: { color: '#7FA6BF', name: 'lecturas' },
-  a: { color: '#E3B567', name: 'agentes' },
-  p: { color: '#7FB5A8', name: 'plan' },
-  o: { color: '#9A92A8', name: 'otros' },
-}
-
-// Línea de tiempo: una barrita por acción reciente, coloreada por tipo. La leyenda
-// muestra solo los tipos que aparecen, con su cantidad.
-const timelineCard = (items0: string[]): string => {
-  const items = items0.slice(-40)
-  const order = Object.keys(CAT).filter(c => items.includes(c))
-  const perRow = CARD_W >= 300 ? 3 : 2
-  const legendRows = Math.ceil(order.length / perRow)
-  const H = items.length === 0 ? 48 : 58 + legendRows * 18
-  const slot = (CARD_W - 24) / 40
-  let g = cardOpen(H)
-  if (items.length === 0) {
-    g += `<text x="14" y="29" font-size="12.5" fill="${T.muted}" ${FONT}>Sin actividad todavía</text>`
-    return g + '</svg>'
-  }
-  items.forEach((c, i) => {
-    const x = 12 + (40 - items.length + i) * slot
-    const o = 0.4 + (0.6 * (i + 1)) / items.length
-    g += `<g class="b"><title>${esc((CAT[c] ?? CAT.o!).name)}</title><rect x="${x.toFixed(1)}" y="14" width="${(slot - 1.5).toFixed(1)}" height="26" rx="2.5" fill="${(CAT[c] ?? CAT.o!).color}" opacity="${o.toFixed(2)}"/></g>`
-  })
-  const colW = (CARD_W - 24) / perRow
-  order.forEach((c, i) => {
-    const x = 12 + (i % perRow) * colW
-    const y = 60 + Math.floor(i / perRow) * 18
-    const count = items.filter(v => v === c).length
-    g +=
-      `<circle cx="${x + 4}" cy="${y - 4}" r="3.5" fill="${CAT[c]!.color}"/>` +
-      `<text x="${x + 12}" y="${y}" font-size="11" fill="${T.sub}" ${FONT}>${CAT[c]!.name} <tspan fill="${T.muted}">${count}</tspan></text>`
-  })
-  return g + '</svg>'
-}
-
-// Barras horizontales de las herramientas más usadas.
-const toolsCard = (top: [string, number][]): string => {
-  const rowH = 26
-  const H = top.length * rowH + 16
-  const max = Math.max(1, ...top.map(t => t[1]))
-  const sum = Math.max(1, top.reduce((a, t) => a + t[1], 0))
-  const barX = Math.round(CARD_W * 0.42)
-  const barW = CARD_W - barX - 44
-  let g =
-    cardOpen(H) +
-    `<defs><linearGradient id="tb" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${T.bar1}"/><stop offset="1" stop-color="${T.bar2}"/></linearGradient></defs>`
-  top.forEach(([name, count], i) => {
-    const y = 12 + i * rowH
-    g +=
-      `<g class="r"><title>${esc(name)}: ${count} ${count === 1 ? 'uso' : 'usos'} (${Math.round((count / sum) * 100)}% de las principales)</title><rect class="hv" x="6" y="${y - 2}" width="${CARD_W - 12}" height="${rowH - 2}" rx="8" fill="${T.edge}" fill-opacity="0"/>` +
-      `<text x="14" y="${y + 15}" font-size="12.5" fill="${T.text}" ${FONT}>${esc(short(toolName(name), Math.floor((barX - 22) / 7)))}</text>` +
-      `<rect x="${barX}" y="${y + 6}" width="${barW}" height="8" rx="4" fill="${T.bg}"/>` +
-      `<rect x="${barX}" y="${y + 6}" width="${Math.max(8, (barW * count) / max)}" height="8" rx="4" fill="url(#tb)"/>` +
-      `<text x="${CARD_W - 14}" y="${y + 15}" text-anchor="end" font-size="12.5" font-weight="700" fill="${T.num}" ${FONT}>${count}</text></g>`
-  })
-  return g + '</svg>'
-}
-
-// Estado actual: qué hace ahora, dónde (proyecto y rama), datos del chat y racha.
-const statusCard = (
-  text: string,
-  act: string,
-  where: string,
-  msgs: number,
-  acts: number,
-  secs: number,
-  st: { streak: number; total: number },
-): string => {
-  const dot =
-    act === 'asleep-fluid' ? T.muted : act === 'done-fluid' ? '#8FB8A8' : act === 'error-fluid' ? '#F43F5E' : '#F4C66E'
-  const room = Math.floor((CARD_W - 28) / 6.6)
-  let y = 32
-  let g =
-    `<circle cx="20" cy="${y - 5}" r="4.5" fill="${dot}"/>` +
-    `<text x="32" y="${y}" font-size="15" font-weight="600" fill="${T.text}" ${FONT}>${esc(short(text, Math.floor((CARD_W - 44) / 8)))}</text>`
-  if (where !== '') {
-    y += 22
-    g += `<text x="14" y="${y}" font-size="12" fill="${T.muted}" ${FONT}>${esc(short(where, room))}</text>`
-  }
-  y += 22
-  g += `<text x="14" y="${y}" font-size="12" fill="${T.sub}" ${FONT}>${esc(short(`${msgs} ${msgs === 1 ? 'mensaje' : 'mensajes'} · ${acts} ${acts === 1 ? 'acción' : 'acciones'} · ◷ ${fmtTime(secs)}`, room))}</text>`
-  if (st.total > 0) {
-    y += 20
-    const racha = st.streak > 0 ? `Racha: ${st.streak} ${st.streak === 1 ? 'día' : 'días'} seguidos` : 'Hoy empieza una racha'
-    g += `<text x="14" y="${y}" font-size="12" fill="${T.num}" ${FONT}>${esc(short(`${racha} · ${st.total} en total`, room))}</text>`
-  }
-  return cardOpen(y + 16) + g + '</svg>'
-}
-
-// Título de sección: sans, chico y seminegrita, como los encabezados de la barra lateral de Claude.
-const TITLE_H = 28
-const titleSvg = (w: number, title: string, hint: string): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${TITLE_H}" width="${w}" height="${TITLE_H}">` +
-  `<text x="2" y="19" font-size="13" font-weight="600" fill="${T.title}" ${FONT}>${esc(title)}</text>` +
-  (hint !== '' ? `<text x="${w - 2}" y="19" text-anchor="end" font-size="11.5" fill="${T.muted}" ${FONT}>${esc(hint)}</text>` : '') +
-  `</svg>`
-
-const EXT_COLOR: Record<string, string> = {
-  ts: '#8FB8A8', tsx: '#8FB8A8', js: '#8FB8A8', jsx: '#8FB8A8', mjs: '#8FB8A8', py: '#8FB8A8',
-  json: '#F4C66E', yml: '#F4C66E', yaml: '#F4C66E', toml: '#F4C66E', env: '#F4C66E',
-  md: '#CE94E0', txt: '#CE94E0',
-  svg: '#E6A3C4', png: '#E6A3C4', jpg: '#E6A3C4',
-}
-
-// Archivos tocados: punto de color por tipo, nombre, carpeta y +/-.
-const filesCard = (fl: string[], diffs: Record<string, { add: number; del: number }>): string => {
-  const shown = fl.slice(0, 8)
-  const rowH = 40
-  const H = shown.length * rowH + 8 + (fl.length > 8 ? 22 : 0)
-  let g = cardOpen(H)
-  shown.forEach((f, i) => {
-    const y = 4 + i * rowH
-    const parts = f.split(/[\\/]/)
-    const base = parts.pop() ?? f
-    const dir = parts.pop() ?? ''
-    const ext = base.includes('.') ? (base.split('.').pop() ?? '').toLowerCase() : ''
-    const d = diffs[base]
-    const room = Math.floor((CARD_W - (d ? 100 : 44)) / 7.2)
-    // Con carpeta: nombre arriba y carpeta abajo; sin carpeta, el nombre queda centrado en la fila.
-    const nameY = dir !== '' ? y + 18 : y + 25
-    g +=
-      `<g class="r"><title>${esc(f)}${d ? ` · +${d.add} −${d.del} líneas` : ''}</title><rect class="hv" x="6" y="${y + 3}" width="${CARD_W - 12}" height="${rowH - 6}" rx="8" fill="${T.edge}" fill-opacity="0"/>` +
-      `<circle cx="20" cy="${nameY - 4.5}" r="4" fill="${EXT_COLOR[ext] ?? T.muted}"/>` +
-      `<text x="32" y="${nameY}" font-size="13" font-weight="600" fill="${T.text}" ${FONT}>${esc(short(base, room))}</text>` +
-      (dir !== '' ? `<text x="32" y="${y + 33}" font-size="11" fill="${T.muted}" ${FONT}>${esc(short(dir + '/', room))}</text>` : '')
-    if (d)
-      g += `<text x="${CARD_W - 14}" y="${nameY}" text-anchor="end" font-size="12" font-weight="600" ${FONT}><tspan fill="#7FD4A0">+${d.add}</tspan><tspan fill="${T.muted}"> </tspan><tspan fill="#F08A8A">−${d.del}</tspan></text>`
-    g += '</g>'
-    if (i < shown.length - 1)
-      g += `<line x1="14" y1="${y + rowH + 0.5}" x2="${CARD_W - 14}" y2="${y + rowH + 0.5}" stroke="${T.edge}" opacity="0.7"/>`
-  })
-  if (fl.length > 8) g += `<text x="14" y="${H - 10}" font-size="11" fill="${T.muted}" ${FONT}>… y ${fl.length - 8} más</text>`
-  return g + '</svg>'
-}
-
 const catOf = (act: string): string =>
   act.startsWith('typing') || act.startsWith('writing')
     ? 'e'
@@ -726,6 +394,22 @@ const catOf = (act: string): string =>
             : 'o'
 
 const fileDiff: Record<string, { add: number; del: number }> = {}
+
+// La misma animación como SVG, para la banda y para donde no se puede dibujar en vivo. Se guarda: armarla cuesta.
+const armados = new Map<string, string>()
+const svgNuevo = async ($: EngineInterface, name: string, cuadros: number): Promise<string> => {
+  const look = (await wornNow($)).him
+  const computer = await computadora($)
+  const tema = await read($, theme)
+  const id = JSON.stringify([name, cuadros, tema, computer, look])
+  let svg = armados.get(id)
+  if (svg === undefined) {
+    svg = svgDe(name, tema, { computer, look }, cuadros)
+    if (armados.size >= 40) armados.clear()
+    armados.set(id, svg)
+  }
+  return svg
+}
 
 // Sprite liviano para la banda (los originales tienen pocos cuadros; los "fluid" pesan mucho más).
 const bandSprite = async ($: EngineInterface, name: string): Promise<string> => {
@@ -844,16 +528,16 @@ const stepsFor = async ($: EngineInterface, a: Record<string, unknown>, tool: st
 
 // Abre el panel de otro mod directo, sin mandar ningún comando al chat.
 const CMDS: { c: string; l: string }[] = [
-  { c: 'compact', l: '⇲ Compactar' },
-  { c: 'clear', l: '✕ Limpiar' },
-  { c: 'context', l: '◔ Contexto' },
-  { c: 'cost', l: '$ Costo' },
-  { c: 'model', l: '◇ Modelo' },
-  { c: 'resume', l: '↺ Retomar' },
-  { c: 'status', l: 'ⓘ Estado' },
-  { c: 'memory', l: '✎ Memoria' },
-  { c: 'mcp', l: '⌁ MCP' },
-  { c: 'help', l: '? Ayuda' },
+  { c: 'compact', l: 'Compactar' },
+  { c: 'clear', l: 'Limpiar' },
+  { c: 'context', l: 'Contexto' },
+  { c: 'cost', l: 'Costo' },
+  { c: 'model', l: 'Modelo' },
+  { c: 'resume', l: 'Retomar' },
+  { c: 'status', l: 'Estado' },
+  { c: 'memory', l: 'Memoria' },
+  { c: 'mcp', l: 'MCP' },
+  { c: 'help', l: 'Ayuda' },
 ]
 let armed = '' // comando destructivo esperando segunda pulsación
 
@@ -862,10 +546,10 @@ const runCmd = ($: EngineInterface, c: string) => {
     armed = c
     $.ui.toast(`Tocá "¿Seguro?" para ${c === 'clear' ? 'limpiar la conversación' : 'compactar el contexto'}`)
     $.ui.invalidate('ui.render')
-    setTimeout(() => {
+    $.clock.after(5000, () => {
       armed = ''
       $.ui.invalidate('ui.render')
-    }, 5000)
+    })
     return
   }
   armed = ''
@@ -926,9 +610,15 @@ const openReplay = async ($: EngineInterface) => {
 }
 
 export const register: Register = on => {
+  hangCompanero(on)
+
   on('session.start', async ($, e, next) => {
+    await alIniciar($)
     await $.command.register({ name: 'mascota', description: 'Abre el panel de la mascota' })
+    await $.command.register({ name: 'ropero', description: 'Abre el ropero de Clawd' })
     void $.ui.open({ id: PANE, title: 'Mascota', backgroundColor: PANE_BG })
+    const guardado = await $.store.get('estilo').catch(() => undefined)
+    if (guardado === 'clasico') await update($, estilo, () => 'clasico')
     await refreshStats($)
 
     const start = await $.clock.now()
@@ -967,13 +657,21 @@ export const register: Register = on => {
     return { text: 'Panel de la mascota abierto.' }
   })
 
+  on('command.run', { command: 'ropero' }, async $ => {
+    await openWardrobe($)
+    return { text: 'Ropero abierto.' }
+  })
+
   on('prompt.submit', async ($, e, next) => {
+    const hasLetter = await alMensaje($, e)
     await update($, busy, () => true)
     await update($, prompts, n => n + 1)
     void markDay($)
     await update($, recent, l => [...l, 't'].slice(-40))
     await requestActivity($, 'thinking-fluid', undefined, true)
-    return next(e)
+    const done = await next(e)
+    if (hasLetter && done.drop === undefined) llegaCarta($)
+    return done
   })
 
   on('tool.call', async ($, e, next) => {
@@ -1016,12 +714,14 @@ export const register: Register = on => {
     return ran
   })
 
-  on('turn.start', ($, e, next) => {
+  on('turn.start', async ($, e, next) => {
+    await alEmpezarTurno($, e)
     if (!e.agentId) replay.pending = []
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
+    await alTerminarTurno($, e)
     if (!e.agentId) {
       if (replay.pending.length) {
         replay.steps = replay.pending
@@ -1048,7 +748,10 @@ export const register: Register = on => {
     const text = await read($, label)
     const p = await read($, prompts)
     // Sprite liviano y sin marco interactivo: así no se traba al cambiar de animación.
-    const svg = await bandSprite($, a)
+    // En Desktop, con el compañero a la vista sobre el cuadro de mensaje, no se repite acá.
+    const isDoubled = e.surface === 'desktop' && (await seVe($))
+    const isNuevo = (await read($, estilo)) !== 'clasico'
+    const svg = isDoubled ? '' : isNuevo ? await svgNuevo($, a, 14) : await bandSprite($, a)
     const cols = e.props.bodyColumns || 100
     const isNarrow = cols < 80
     const nEdits = replay.steps.length
@@ -1058,8 +761,10 @@ export const register: Register = on => {
     const padX = isCard ? 0 : 1
     const top = (
       <Box key="mascota-top" flexDirection="row" paddingX={padX} alignItems="center">
-        <Svg key="mascota-sprite" source={svg} alt={text} width={isNarrow ? 36 : 48} height={isNarrow ? 33 : 44} />
-        <Box flexDirection="column" paddingLeft={1}>
+        {!isDoubled && (
+          <Svg key="mascota-sprite" source={svg} alt={text} width={isNuevo ? (isNarrow ? 64 : 88) : isNarrow ? 36 : 48} height={isNuevo ? (isNarrow ? 32 : 44) : isNarrow ? 33 : 44} />
+        )}
+        <Box flexDirection="column" paddingLeft={isDoubled ? 0 : 1}>
           <Text bold>{short(text, isNarrow ? 24 : 44)}</Text>
           <Text dimColor>{`${p} mensajes`}</Text>
         </Box>
@@ -1143,23 +848,13 @@ export const register: Register = on => {
     )
   })
 
-  // Dashboard lateral: escena + tarjetas de uso, actividad, herramientas y archivos.
+  // Panel lateral: acá se juntan los datos; el dibujo está en panel.tsx.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Svg, Button, Select } = $.ui.resolve(e)
     const a = await read($, activity)
-    const hr = await read($, hour)
     const mode = await read($, sceneMode)
-    const isPaused = await read($, paused)
-    const text = await read($, label)
-    const p = await read($, prompts)
-    const secs = await read($, activeSeconds)
-    const fl = await read($, files)
+    const hasCompanero = await read($, companero)
     const tc = await read($, toolCounts)
-    const rec = await read($, recent)
-    const col = await read($, collapsed)
     const th = await read($, theme)
-    T = THEMES[th] ?? THEMES.neon!
-    const streak = await readStreak($)
     let cmdNames: Set<string> | null = null
     try {
       const list = await $.command.list()
@@ -1167,137 +862,76 @@ export const register: Register = on => {
     } catch {
       // sin lista: se muestran todos
     }
-    const top = Object.entries(tc)
-      .sort((x, y) => y[1] - x[1])
-      .slice(0, 5)
-    // Todo se escala al ancho del panel (unos 8 px por columna) y queda centrado si se agranda.
-    // CARD_W se fija antes de dibujar la escena: su radio depende del ancho.
-    const cols = e.props.bodyColumns || 40
-    const W = Math.max(230, Math.min(420, cols * 8 - 24))
-    CARD_W = W
-    const svg = await sprite($, a, mode, hr, true)
-    const usage = await readUsage($)
     const proj = await readBranch($)
-    const nActs = await read($, actions)
-    const nEdits = replay.steps.length
-    const hasUsage = usage.ctx !== null || usage.limits.length > 0 || usage.cacheLeftMs !== null
-    const heroH = Math.round((W * 220) / 240)
-    // Las tarjetas llevan alto explícito: sin él, cada redibujo las colapsa un instante y el scroll vuelve arriba.
-    const svgH = (s: string) => Number(/height="([\d.]+)"/.exec(s)?.[1] ?? 100)
-    const usageSvg = usageCard(usage)
-    const timelineSvg = timelineCard(rec)
-    const toolsSvg = toolsCard(top)
-    const where = proj.dir !== '' ? `⎇ ${proj.dir}${proj.branch !== '' ? ' · ' + proj.branch : ''}` : ''
-    const statusSvg = statusCard(text, a, where, p, nActs, secs, streak)
-    const filesSvg = filesCard(fl, fileDiff)
-    const wCells = Math.ceil(W / 8) + 2
+    const cols = e.props.bodyColumns || 40
+    const esWidget = (e.props.placement as string) === 'widget'
+    const { filas, escala } = medidas(cols, esWidget)
+    const isNuevo = (await read($, estilo)) !== 'clasico'
+    // En Desktop el Clawd del panel se mueve en vivo, delante del fondo; en el resto va adentro de la imagen.
+    const isVivo = isNuevo && e.surface === 'desktop'
+    const hr = await read($, hour)
+    const dibujo = isVivo ? '' : isNuevo ? deClawd(await svgNuevo($, a, 28)) : await sprite($, a)
 
-    const isOpen = (id: string) => col[id] !== true
-    const head = (id: string, title: string, hint = '') => {
-      const tsvg = titleSvg(W - 34, title, hint)
-      return (
-        <Box key={`h-${id}`} flexDirection="row" justifyContent="space-between" alignItems="center" marginTop={1}>
-          <Svg key={`ts-${id}`} source={tsvg} alt={title} width={W - 34} height={TITLE_H} />
-          <Button key={`t-${id}`} plain onPress={() => void update($, collapsed, c => ({ ...c, [id]: !c[id] }))}>
-            <Text color={T.accent} bold>
-              {isOpen(id) ? '▾' : '▸'}
-            </Text>
-          </Button>
-        </Box>
-      )
-    }
-
-    return (
-      <Box flexDirection="column" alignItems="center" paddingX={1} paddingY={1} minHeight="100%" backgroundColor={T.bg}>
-        <Box flexDirection="column" width={wCells}>
-       <Svg key="hero" source={svg} alt={text} width={W} height={heroH} />
-        <Box key="status" marginTop={1}>
-          <Svg key="statussvg" source={statusSvg} alt={text} width={W} height={svgH(statusSvg)} />
-        </Box>
-
-        {head('uso', 'Uso', usage.cacheLeftMs !== null && usage.cacheLeftMs <= 0 ? 'caché vencida' : '')}
-        {isOpen('uso') &&
-          (hasUsage ? (
-            <Svg key="usage" source={usageSvg} alt="Contexto, límites del plan y caché" width={W} height={svgH(usageSvg)} />
-          ) : (
-            <Text dimColor>El uso aparece después del primer turno.</Text>
-          ))}
-
-        {head('arch', 'Archivos editados', fl.length > 0 ? `${fl.length}` : '')}
-        {isOpen('arch') && fl.length === 0 && <Text dimColor>Todavía no se editó ningún archivo.</Text>}
-        {isOpen('arch') && fl.length > 0 && (
-          <Svg key="filessvg" isInteractive source={filesSvg} alt="Archivos editados" width={W} height={svgH(filesSvg)} />
-        )}
-
-        {head('act', 'Actividad', rec.length > 0 ? `últimas ${rec.length}` : '')}
-        {isOpen('act') && <Svg key="timeline" isInteractive source={timelineSvg} alt="Actividad reciente" width={W} height={svgH(timelineSvg)} />}
-        {isOpen('act') && top.length > 0 && (
-          <Box marginTop={1}>
-            <Svg key="tools" isInteractive source={toolsSvg} alt="Herramientas más usadas" width={W} height={svgH(toolsSvg)} />
-          </Box>
-        )}
-
-        {head('acc', 'Acciones')}
-        {isOpen('acc') && (
-          <Box key="acc-body" flexDirection="column" rowGap={1}>
-            <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={1}>
-              {nEdits > 0 && <Button key="replay" label={`↻ Repasar ediciones (${nEdits})`} onPress={() => void openReplay($)} />}
-              <Button
-                key="files"
-                label="▤ Archivos"
-                onPress={openOther($, 'filetree', `Archivos: ${proj.dir || 'proyecto'}`)}
-              />
-              <Button key="agents" label="◈ Agentes" onPress={openOther($, 'savvy-agents', 'Agentes')} />
-              <Button
-                key="gag"
-                label="✦ Sorpresa"
-                onPress={() => {
-                  const g = GAGS[Math.floor(Math.random() * GAGS.length)] ?? 'gag-coffee'
-                  void setActivity($, g)
-                }}
-              />
-              <Button key="sleep" label="☾ Dormir" onPress={() => void setActivity($, 'asleep-fluid')} />
-            </Box>
-            <Text dimColor>Comandos de Claude</Text>
-            <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={1}>
-              {CMDS.filter(x => cmdNames === null || cmdNames.has(x.c)).map(x => (
-                <Button
-                  key={`cmd-${x.c}`}
-                  label={armed === x.c ? '¿Seguro? ✓' : x.l}
-                  onPress={() => runCmd($, x.c)}
-                />
-              ))}
-            </Box>
-          </Box>
-        )}
-
-        <Box key="controls" flexDirection="row" flexWrap="wrap" columnGap={1} alignItems="center" marginTop={2}>
-          <Select
-            key="scene"
-            label="Escena"
-            options={SCENES}
-            value={mode}
-            onSelect={v => void update($, sceneMode, () => v)}
-          />
-          <Select
-            key="theme"
-            label="Tema"
-            options={THEME_OPTIONS}
-            value={th}
-            onSelect={v => {
-              void update($, theme, () => v)
-              void $.ui.open({ id: PANE, title: 'Mascota', backgroundColor: THEMES[v]?.bg ?? PANE_BG })
-            }}
-          />
-          <Button
-            key="pause"
-            label={isPaused ? '▶ Seguir' : '⏸ Pausa'}
-            onPress={() => void update($, paused, p0 => !p0)}
-          />
-        </Box>
-        </Box>
-      </Box>
+    return dibujarPanel(
+      $.ui.resolve(e),
+      {
+        columnas: cols,
+        esWidget,
+        esDesktop: e.surface === 'desktop',
+        tema: THEMES[th] ?? THEMES.neon!,
+        heroe: conFondo(dibujo, fondo(mode, hr, th), filas * 16),
+        filas,
+        clawd: isVivo
+          ? { id: a, computer: await computadora($), look: (await wornNow($)).him, tema: th, escala, piso: piso(mode, hr, th) ?? null }
+          : null,
+        estado: await read($, label),
+        punto: a === 'asleep-fluid' ? 'quieto' : a === 'done-fluid' ? 'listo' : a === 'error-fluid' ? 'error' : 'activo',
+        proyecto: proj.dir,
+        rama: proj.branch,
+        mensajes: await read($, prompts),
+        acciones: await read($, actions),
+        tiempo: fmtTime(await read($, activeSeconds)),
+        racha: await readStreak($),
+        uso: await readUsage($),
+        archivos: await read($, files),
+        cambios: fileDiff,
+        recientes: await read($, recent),
+        herramientas: Object.entries(tc)
+          .sort((x, y) => y[1] - x[1])
+          .slice(0, 5),
+        plegadas: await read($, collapsed),
+        ediciones: replay.steps.length,
+        comandos: CMDS.filter(x => cmdNames === null || cmdNames.has(x.c)),
+        armado: armed,
+        hayCompanero: hasCompanero,
+        enPausa: await read($, paused),
+        escenas: SCENES,
+        escena: mode,
+        temas: THEME_OPTIONS,
+        estilos: ESTILOS,
+        estilo: isNuevo ? 'nuevo' : 'clasico',
+      },
+      {
+        plegar: id => void update($, collapsed, c => ({ ...c, [id]: !c[id] })),
+        repasar: () => void openReplay($),
+        archivos: openOther($, 'filetree', `Archivos: ${proj.dir || 'proyecto'}`),
+        agentes: openOther($, 'savvy-agents', 'Agentes'),
+        sorpresa: () => void setActivity($, GAGS[Math.floor(Math.random() * GAGS.length)] ?? 'gag-coffee'),
+        dormir: () => void setActivity($, 'asleep-fluid'),
+        ropero: () => void openWardrobe($),
+        companero: () => void encender($, !hasCompanero),
+        comando: c => runCmd($, c),
+        escena: v => void update($, sceneMode, () => v),
+        tema: v => {
+          void update($, theme, () => v)
+          void $.ui.open({ id: PANE, title: 'Mascota', backgroundColor: THEMES[v]?.bg ?? PANE_BG })
+        },
+        estilo: v => {
+          void update($, estilo, () => v)
+          void $.store.set('estilo', v).catch(() => undefined)
+        },
+        pausa: () => void update($, paused, p0 => !p0),
+      },
     )
   })
 }
-

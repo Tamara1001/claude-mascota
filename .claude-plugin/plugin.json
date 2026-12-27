@@ -1,6 +1,6 @@
 {
   "name": "mascota",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "A pixel mascot that lives in Claude: it reacts to what you do and has a side panel with usage, activity and files.",
   "license": "MIT",
   "keywords": ["mascot", "panel", "band", "mod"],
